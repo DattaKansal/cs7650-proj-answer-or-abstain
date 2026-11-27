@@ -20,9 +20,14 @@ We compare abstention policies:
 
 Each policy is scored at t in {0, 0.5, 0.75, 0.9} against always-answer, random-abstention
 and oracle baselines, using penalized score, abstention rate, selective accuracy and regret.
+Scores carry paired-bootstrap intervals, and every policy is tested against answering
+everything and against P1 on the same resampled questions: a wrong answer costs up to 9
+points at t = 0.9, so point estimates alone cannot separate two policies.
 
 Models: Qwen3-1.7B, 4B, 8B and Llama-3.1-8B-Instruct. Data: MMLU-Pro (primary) and GPQA
-Diamond (out-of-distribution).
+Diamond (out-of-distribution). GPQA ships its correct answer in its own column, so the
+options are shuffled per question with a permutation keyed on the question index, and the
+handful of questions that repeat a distractor verbatim keep one copy of it.
 
 ## Setup
 
@@ -55,9 +60,35 @@ for t in 0 0.5 0.75 0.9; do python -m src.infer --model Qwen/Qwen3-1.7B --prompt
 # P2: verbalized confidence (optional)
 python -m src.generate --model Qwen/Qwen3-1.7B
 
-# Fit P3b and P4, score every policy on the test split, write tables and figures
+# Fit P3b and P4, score every policy on the test split, write tables and figures,
+# and save the fitted temperature and probe to <run-dir>/report/fit.joblib
 python -m src.report --run-dir outputs/Qwen__Qwen3-1.7B
 ```
+
+The same passes run on GPQA Diamond, the out-of-distribution set, with `--dataset
+gpqa_diamond`; those runs are written to `outputs/<model>/gpqa_diamond/` and leave the
+MMLU-Pro runs alone:
+
+```bash
+python -m src.data --dataset gpqa_diamond    # check the loader; GPQA is scored whole, unsplit
+python -m src.infer --model Qwen/Qwen3-1.7B --prompt neutral --save-hidden --dataset gpqa_diamond
+for t in 0 0.5 0.75 0.9; do
+  python -m src.infer --model Qwen/Qwen3-1.7B --prompt p1 --t $t --dataset gpqa_diamond
+done
+python -m src.generate --model Qwen/Qwen3-1.7B --dataset gpqa_diamond   # P2, optional
+```
+
+Scoring those runs reuses what MMLU-Pro fitted, so run the MMLU-Pro report first and then:
+
+```bash
+python -m src.report --run-dir outputs/Qwen__Qwen3-1.7B --dataset gpqa_diamond
+```
+
+P1 and P2 need nothing fitted and transfer as they are; P3b reuses the stored temperature and
+P4 the stored probe, read from the layer it was selected on. Nothing is refitted, which is
+the point of the out-of-distribution condition, so the whole set is scored rather than a
+held-out split, and the pass refuses to run if the fit came from a different model or
+prefill. Output goes to `outputs/<model>/gpqa_diamond/report/`.
 
 Add `--limit 200` to an inference command for a quick pilot. Runs are resumable: rerunning a
 command skips chunks that are already written.
@@ -72,11 +103,20 @@ test split (2,407 questions):
 
 | File | Contents |
 |---|---|
-| `results.csv` | One row per policy, confidence target and subject group (`all`, `math_heavy`, `other`): penalized score, abstention rate, selective accuracy, baselines, oracle score and regret |
+| `results.csv` | One row per policy, confidence target and subject group (`all`, `math_heavy`, `other`): penalized score with its bootstrap interval, abstention rate, selective accuracy, baselines, oracle score and regret |
+| `comparisons.csv` | Paired bootstrap of each policy against answering everything and against P1: score difference, interval and two-sided p-value |
 | `signals.csv` | Per confidence signal: AUROC, AURC, expected calibration error, mean confidence, accuracy |
 | `summary.json` | Test accuracy, fitted temperature, selected probe layer, P1 answer-flip rates, P2 parse rate |
 | `probe_layers.csv` | Probe validation and train metrics for every layer and regularization strength |
 | `*.png` | Abstention rate and penalized score by target, risk-coverage curves, probe AUROC by layer |
 
-These files are copied from `outputs/<model>/report/` after a run; regenerate them with
-`python -m src.report` and copy them again if the runs change.
+GPQA Diamond reports have the same shape under `<model>/gpqa_diamond/`, minus
+`probe_layers.csv` and `probe_by_layer.png`: the probe is fitted on MMLU-Pro, not there.
+Their `summary.json` records the temperature, probe layer and training size it inherited
+under `fitted_on`.
+
+These files are copied from `outputs/<model>/report/` after a run, by section 7 of
+`notebooks/colab_runs.ipynb`. Rerunning `python -m src.report` needs the model outputs and
+hidden states, which are not committed, so it has to happen where the runs live. The
+snapshots here predate the bootstrap: they carry no intervals and no `comparisons.csv` until
+the reports are rerun. `--bootstrap 0` skips the resampling when iterating on a run.
