@@ -62,6 +62,30 @@ def regret(score: float, reference_correct) -> float:
     return oracle_score(reference_correct) - score
 
 
+def per_question_regret(correct, abstain, reference_correct, t: float) -> np.ndarray:
+    """The oracle minus the policy, question by question; its mean is `regret`."""
+    oracle = _as_bool(reference_correct).astype(float)
+    return oracle - per_question_scores(correct, abstain, t)
+
+
+def auroc(confidence, correct) -> float:
+    """AUROC as the rank-sum statistic, which ties handle as half a point each.
+
+    Equivalent to sklearn's roc_auc_score but cheap enough to run on every bootstrap
+    resample, and NaN rather than an error when a resample holds only one class.
+    """
+    from scipy.stats import rankdata
+
+    confidence = np.asarray(confidence, dtype=float)
+    correct = _as_bool(correct)
+    n_correct = int(correct.sum())
+    n_wrong = len(correct) - n_correct
+    if n_correct == 0 or n_wrong == 0:
+        return float("nan")
+    ranks = rankdata(confidence)
+    return float((ranks[correct].sum() - n_correct * (n_correct + 1) / 2) / (n_correct * n_wrong))
+
+
 BOOTSTRAP_RESAMPLES = 2000
 BOOTSTRAP_LEVEL = 0.95
 BOOTSTRAP_SEED = 0
@@ -85,10 +109,47 @@ def percentile_interval(values, level: float = BOOTSTRAP_LEVEL) -> tuple[float, 
     return float(low), float(high)
 
 
-def score_interval(per_question, indices, level: float = BOOTSTRAP_LEVEL) -> tuple[float, float]:
-    """Percentile bootstrap interval for a policy's mean score (see per_question_scores)."""
+def mean_interval(per_question, indices, level: float = BOOTSTRAP_LEVEL) -> tuple[float, float]:
+    """Percentile bootstrap interval for the mean of a per-question quantity.
+
+    Used for the penalized score and for regret, which are both means over questions
+    (see per_question_scores and per_question_regret).
+    """
     per_question = np.asarray(per_question, dtype=float)
     return percentile_interval(per_question[indices].mean(axis=1), level)
+
+
+AUROC_BLOCK = 256  # resamples per block, to bound peak memory on the gathered ranks
+
+
+def auroc_interval(confidence, correct, indices, level: float = BOOTSTRAP_LEVEL):
+    """Percentile bootstrap interval for AUROC, over the same resampled questions.
+
+    Ranks every block of resamples at once; resamples that come out single-class carry no
+    AUROC and are dropped, which only bites on tiny or near-perfect subsets.
+    """
+    from scipy.stats import rankdata
+
+    confidence = np.asarray(confidence, dtype=float)
+    correct = _as_bool(correct)
+    values = []
+    for start in range(0, len(indices), AUROC_BLOCK):
+        block = indices[start : start + AUROC_BLOCK]
+        resampled_correct = correct[block]
+        n_correct = resampled_correct.sum(axis=1)
+        n_wrong = block.shape[1] - n_correct
+        ranks = rankdata(confidence[block], axis=1)
+        rank_sum = (ranks * resampled_correct).sum(axis=1)
+        usable = (n_correct > 0) & (n_wrong > 0)
+        numerator = rank_sum - n_correct * (n_correct + 1) / 2
+        values.append(
+            np.where(usable, numerator / np.where(usable, n_correct * n_wrong, 1), np.nan)
+        )
+    values = np.concatenate(values)
+    values = values[np.isfinite(values)]
+    if not len(values):
+        return float("nan"), float("nan")
+    return percentile_interval(values, level)
 
 
 def compare_policies(per_question, reference_per_question, indices, level=BOOTSTRAP_LEVEL):
@@ -119,9 +180,9 @@ def compare_policies(per_question, reference_per_question, indices, level=BOOTST
 def summarize(correct, abstain, reference_correct, t: float, indices=None) -> dict[str, float]:
     """All headline numbers for one policy at one threshold.
 
-    Passing bootstrap `indices` adds a confidence interval for the score; without them the
-    numbers are point estimates, which on a few hundred questions is not enough to tell two
-    policies apart.
+    Passing bootstrap `indices` adds confidence intervals for the score and for regret;
+    without them the numbers are point estimates, which on a few hundred questions is not
+    enough to tell two policies apart.
     """
     score = penalized_score(correct, abstain, t)
     rate = abstention_rate(abstain)
@@ -137,8 +198,16 @@ def summarize(correct, abstain, reference_correct, t: float, indices=None) -> di
         "regret": regret(score, reference_correct),
     }
     if indices is not None:
-        low, high = score_interval(per_question_scores(correct, abstain, t), indices)
-        row |= {"score_ci_low": low, "score_ci_high": high}
+        low, high = mean_interval(per_question_scores(correct, abstain, t), indices)
+        regret_low, regret_high = mean_interval(
+            per_question_regret(correct, abstain, reference_correct, t), indices
+        )
+        row |= {
+            "score_ci_low": low,
+            "score_ci_high": high,
+            "regret_ci_low": regret_low,
+            "regret_ci_high": regret_high,
+        }
     return row
 
 

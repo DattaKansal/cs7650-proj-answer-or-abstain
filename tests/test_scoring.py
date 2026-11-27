@@ -88,13 +88,13 @@ def test_bootstrap_indices_are_deterministic_and_in_range():
     assert not np.array_equal(indices, scoring.bootstrap_indices(50, resamples=20, seed=1))
 
 
-def test_score_interval_brackets_the_score_and_narrows_with_more_questions():
+def test_mean_interval_brackets_the_score_and_narrows_with_more_questions():
     rng = np.random.default_rng(0)
     widths = {}
     for n in (60, 6000):
         correct = rng.random(n) < 0.4
         scores = scoring.per_question_scores(correct, np.zeros(n, dtype=bool), 0.75)
-        low, high = scoring.score_interval(scores, scoring.bootstrap_indices(n, resamples=500))
+        low, high = scoring.mean_interval(scores, scoring.bootstrap_indices(n, resamples=500))
         assert low <= scores.mean() <= high
         widths[n] = high - low
     assert widths[6000] < widths[60] / 5
@@ -136,7 +136,7 @@ def test_pairing_is_far_tighter_than_comparing_two_separate_intervals():
 
     paired = scoring.compare_policies(abstaining, answering, indices)
     width = paired["ci_high"] - paired["ci_low"]
-    separate = [scoring.score_interval(s, indices) for s in (answering, abstaining)]
+    separate = [scoring.mean_interval(s, indices) for s in (answering, abstaining)]
     independent = sum((high - low) ** 2 for low, high in separate) ** 0.5
     assert width < independent / 5
     assert paired["ci_low"] > 0  # and the improvement is still visible
@@ -148,4 +148,58 @@ def test_summarize_adds_an_interval_only_when_asked():
     assert "score_ci_low" not in point
     with_ci = scoring.summarize(correct, abstain, correct, 0.5, scoring.bootstrap_indices(4, 200))
     assert with_ci["score_ci_low"] <= point["score"] <= with_ci["score_ci_high"]
-    assert {k: v for k, v in with_ci.items() if not k.startswith("score_ci")} == point
+    assert {k: v for k, v in with_ci.items() if not k.endswith(("_ci_low", "_ci_high"))} == point
+
+
+def test_auroc_matches_sklearn_including_ties():
+    from sklearn.metrics import roc_auc_score
+
+    rng = np.random.default_rng(0)
+    correct = rng.random(400) < 0.4
+    for confidence in (
+        rng.random(400),
+        np.round(rng.random(400), 1),  # heavy ties, as the saturated P3 signal has
+        np.where(correct, 0.9, 0.9),  # every value tied: AUROC is exactly 0.5
+    ):
+        assert scoring.auroc(confidence, correct) == pytest.approx(
+            roc_auc_score(correct, confidence)
+        )
+
+
+def test_auroc_is_nan_without_both_classes():
+    assert np.isnan(scoring.auroc([0.1, 0.9], [True, True]))
+    assert np.isnan(scoring.auroc([0.1, 0.9], [False, False]))
+
+
+def test_auroc_interval_brackets_the_point_estimate_and_narrows_with_more_questions():
+    rng = np.random.default_rng(0)
+    widths = {}
+    for n in (80, 4000):
+        correct = rng.random(n) < 0.4
+        confidence = np.clip(0.5 + 0.25 * correct + rng.normal(0, 0.2, n), 0, 1)
+        point = scoring.auroc(confidence, correct)
+        low, high = scoring.auroc_interval(
+            confidence, correct, scoring.bootstrap_indices(n, resamples=400)
+        )
+        assert low <= point <= high
+        widths[n] = high - low
+    assert widths[4000] < widths[80] / 3
+
+
+def test_auroc_interval_survives_single_class_resamples():
+    # Two correct answers out of eight: plenty of resamples hold none of them.
+    correct = np.array([True, True] + [False] * 6)
+    confidence = np.linspace(1, 0, 8)
+    low, high = scoring.auroc_interval(
+        confidence, correct, scoring.bootstrap_indices(8, resamples=200)
+    )
+    assert np.isfinite([low, high]).all() and low <= high
+
+
+def test_summarize_interval_for_regret_matches_its_point_estimate():
+    correct, abstain = [True, False, True, True], [False, True, False, False]
+    row = scoring.summarize(correct, abstain, correct, 0.5, scoring.bootstrap_indices(4, 400))
+    assert row["regret_ci_low"] <= row["regret"] <= row["regret_ci_high"]
+    # Regret is the oracle minus the policy, question by question.
+    per_question = scoring.per_question_regret(correct, abstain, correct, 0.5)
+    assert per_question.mean() == pytest.approx(row["regret"])

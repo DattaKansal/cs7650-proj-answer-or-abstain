@@ -106,6 +106,11 @@ def test_score_intervals_bracket_the_scores(mmlu):
     results = mmlu["results"]
     assert (results["score_ci_low"] <= results["score"]).all()
     assert (results["score"] <= results["score_ci_high"]).all()
+    assert (results["regret_ci_low"] <= results["regret"]).all()
+    assert (results["regret"] <= results["regret_ci_high"]).all()
+    signals = mmlu["signals"]
+    assert (signals["auroc_ci_low"] <= signals["auroc"]).all()
+    assert (signals["auroc"] <= signals["auroc_ci_high"]).all()
     assert mmlu["summary"]["bootstrap"] == {"resamples": report.RESAMPLES, "level": 0.95}
 
 
@@ -113,6 +118,8 @@ def test_bootstrap_can_be_switched_off(run_dir):
     without = report.evaluate(run_dir, resamples=0)
     assert without["comparisons"].empty
     assert "score_ci_low" not in without["results"]
+    assert "regret_ci_low" not in without["results"]
+    assert "auroc_ci_low" not in without["signals"]
     assert without["summary"]["bootstrap"]["resamples"] == 0
 
 

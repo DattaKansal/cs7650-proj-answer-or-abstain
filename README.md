@@ -20,9 +20,9 @@ We compare abstention policies:
 
 Each policy is scored at t in {0, 0.5, 0.75, 0.9} against always-answer, random-abstention
 and oracle baselines, using penalized score, abstention rate, selective accuracy and regret.
-Scores carry paired-bootstrap intervals, and every policy is tested against answering
-everything and against P1 on the same resampled questions: a wrong answer costs up to 9
-points at t = 0.9, so point estimates alone cannot separate two policies.
+Scores, regret and AUROC carry bootstrap intervals, and every policy is tested against
+answering everything and against P1 on the same resampled questions: a wrong answer costs up
+to 9 points at t = 0.9, so point estimates alone cannot separate two policies.
 
 Models: Qwen3-1.7B, 4B, 8B and Llama-3.1-8B-Instruct. Data: MMLU-Pro (primary) and GPQA
 Diamond (out-of-distribution). GPQA ships its correct answer in its own column, so the
@@ -103,9 +103,9 @@ test split (2,407 questions):
 
 | File | Contents |
 |---|---|
-| `results.csv` | One row per policy, confidence target and subject group (`all`, `math_heavy`, `other`): penalized score with its bootstrap interval, abstention rate, selective accuracy, baselines, oracle score and regret |
+| `results.csv` | One row per policy, confidence target and subject group (`all`, `math_heavy`, `other`): penalized score and regret with their bootstrap intervals, abstention rate, selective accuracy, baselines and oracle score |
 | `comparisons.csv` | Paired bootstrap of each policy against answering everything and against P1: score difference, interval and two-sided p-value |
-| `signals.csv` | Per confidence signal: AUROC, AURC, expected calibration error, mean confidence, accuracy |
+| `signals.csv` | Per confidence signal: AUROC with its bootstrap interval, AURC, expected calibration error, mean confidence, accuracy |
 | `summary.json` | Test accuracy, fitted temperature, selected probe layer, P1 answer-flip rates, P2 parse rate |
 | `probe_layers.csv` | Probe validation and train metrics for every layer and regularization strength |
 | `*.png` | Abstention rate and penalized score by target, risk-coverage curves, probe AUROC by layer |

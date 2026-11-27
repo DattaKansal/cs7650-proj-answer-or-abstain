@@ -91,16 +91,21 @@ def subsets_of(frame: pd.DataFrame, mask: np.ndarray) -> dict[str, np.ndarray]:
 COMPARISON_REFERENCES = ("always_answer", "P1")
 
 
-def score_policies(dataset_dir, frame, signals, reference, subsets, resamples=RESAMPLES):
-    """Score P1 and every thresholded policy at each confidence target, per subset.
-
-    With `resamples` above zero every score also gets a bootstrap interval, and every policy
-    is compared against answering everything and against P1 on the same resampled questions.
-    """
-    bootstrap = {
+def bootstrap_for(subsets: dict, resamples: int) -> dict:
+    """One resampled-question matrix per subset, or None where the bootstrap is switched off."""
+    return {
         subset: scoring.bootstrap_indices(int(mask.sum()), resamples) if resamples else None
         for subset, mask in subsets.items()
     }
+
+
+def score_policies(dataset_dir, frame, signals, reference, subsets, bootstrap):
+    """Score P1 and every thresholded policy at each confidence target, per subset.
+
+    Given bootstrap indices, the score and regret of each policy also get an interval, and
+    every policy is compared against answering everything and against P1 on the same
+    resampled questions.
+    """
     rows, comparisons, flips = [], [], {}
     for t in prompts.THRESHOLDS:
         p1 = load_p1(dataset_dir, t, frame["qid"])
@@ -141,22 +146,24 @@ def score_policies(dataset_dir, frame, signals, reference, subsets, resamples=RE
     return pd.DataFrame(rows), pd.DataFrame(comparisons), flips
 
 
-def signal_metrics(signals: dict, mask: np.ndarray) -> pd.DataFrame:
-    from sklearn.metrics import roc_auc_score
-
-    return pd.DataFrame(
-        [
-            {
-                "policy": name,
-                "auroc": roc_auc_score(correct[mask], confidence[mask]),
-                "aurc": scoring.aurc(confidence[mask], correct[mask]),
-                "ece": scoring.expected_calibration_error(confidence[mask], correct[mask]),
-                "mean_confidence": float(confidence[mask].mean()),
-                "accuracy": float(correct[mask].mean()),
-            }
-            for name, (confidence, correct) in signals.items()
-        ]
-    )
+def signal_metrics(signals: dict, mask: np.ndarray, indices=None) -> pd.DataFrame:
+    """Discrimination and calibration per signal, with a bootstrap interval for AUROC."""
+    rows = []
+    for name, (confidence, correct) in signals.items():
+        confidence, correct = confidence[mask], correct[mask]
+        row = {
+            "policy": name,
+            "auroc": scoring.auroc(confidence, correct),
+            "aurc": scoring.aurc(confidence, correct),
+            "ece": scoring.expected_calibration_error(confidence, correct),
+            "mean_confidence": float(confidence.mean()),
+            "accuracy": float(correct.mean()),
+        }
+        if indices is not None:
+            low, high = scoring.auroc_interval(confidence, correct, indices)
+            row |= {"auroc_ci_low": low, "auroc_ci_high": high}
+        rows.append(row)
+    return pd.DataFrame(rows)
 
 
 def risk_curves(signals: dict, mask: np.ndarray) -> dict:
@@ -197,8 +204,10 @@ def evaluate(run_dir: Path, seed: int = data.DEFAULT_SEED, resamples: int = RESA
     signals, parsed = collect_signals(
         dataset_dir, frame, hidden, temperature, probe, layer_position
     )
+    subsets = subsets_of(frame, test)
+    bootstrap = bootstrap_for(subsets, resamples)
     results, comparisons, flips = score_policies(
-        dataset_dir, frame, signals, reference, subsets_of(frame, test), resamples
+        dataset_dir, frame, signals, reference, subsets, bootstrap
     )
     summary = {
         "model": meta["model"],
@@ -226,7 +235,7 @@ def evaluate(run_dir: Path, seed: int = data.DEFAULT_SEED, resamples: int = RESA
     return {
         "results": results,
         "comparisons": comparisons,
-        "signals": signal_metrics(signals, test),
+        "signals": signal_metrics(signals, test, bootstrap["all"]),
         "probe_layers": probe_table,
         "summary": summary,
         "curves": risk_curves(signals, test),
@@ -265,8 +274,10 @@ def evaluate_transfer(run_dir: Path, dataset: str, fit: dict, resamples: int = R
         meta["hidden_layers"].index(fit["layer"]),
     )
     everything = np.ones(len(frame), dtype=bool)
+    subsets = subsets_of(frame, everything)
+    bootstrap = bootstrap_for(subsets, resamples)
     results, comparisons, flips = score_policies(
-        dataset_dir, frame, signals, reference, subsets_of(frame, everything), resamples
+        dataset_dir, frame, signals, reference, subsets, bootstrap
     )
     summary = {
         "model": meta["model"],
@@ -287,7 +298,7 @@ def evaluate_transfer(run_dir: Path, dataset: str, fit: dict, resamples: int = R
     return {
         "results": results,
         "comparisons": comparisons,
-        "signals": signal_metrics(signals, everything),
+        "signals": signal_metrics(signals, everything, bootstrap["all"]),
         "summary": summary,
         "curves": risk_curves(signals, everything),
     }
@@ -455,6 +466,8 @@ def main() -> None:
     if "score_ci_low" in results:
         score_columns += ["score_ci_low", "score_ci_high"]
     score_columns += ["abstention_rate", "selective_accuracy", "regret"]
+    if "regret_ci_low" in results:
+        score_columns += ["regret_ci_low", "regret_ci_high"]
     for subset in ("all", "math_heavy", "other"):
         print(f"\nPolicies, subset = {subset}:")
         view = results[results["subset"] == subset]
