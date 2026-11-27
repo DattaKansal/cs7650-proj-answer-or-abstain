@@ -78,3 +78,74 @@ def test_risk_coverage_and_aurc():
 def test_ece_zero_when_calibrated_and_large_when_overconfident():
     assert scoring.expected_calibration_error([1.0, 1.0, 0.0], [True, True, False]) == 0.0
     assert scoring.expected_calibration_error([0.95] * 4, [False] * 4) == pytest.approx(0.95)
+
+
+def test_bootstrap_indices_are_deterministic_and_in_range():
+    indices = scoring.bootstrap_indices(50, resamples=20)
+    assert indices.shape == (20, 50)
+    assert indices.min() >= 0 and indices.max() < 50
+    np.testing.assert_array_equal(indices, scoring.bootstrap_indices(50, resamples=20))
+    assert not np.array_equal(indices, scoring.bootstrap_indices(50, resamples=20, seed=1))
+
+
+def test_score_interval_brackets_the_score_and_narrows_with_more_questions():
+    rng = np.random.default_rng(0)
+    widths = {}
+    for n in (60, 6000):
+        correct = rng.random(n) < 0.4
+        scores = scoring.per_question_scores(correct, np.zeros(n, dtype=bool), 0.75)
+        low, high = scoring.score_interval(scores, scoring.bootstrap_indices(n, resamples=500))
+        assert low <= scores.mean() <= high
+        widths[n] = high - low
+    assert widths[6000] < widths[60] / 5
+
+
+def test_paired_comparison_detects_a_real_improvement():
+    rng = np.random.default_rng(0)
+    n = 2000
+    correct = rng.random(n) < 0.4
+    nothing = np.zeros(n, dtype=bool)
+    # The better policy abstains on a tenth of the questions it would have got wrong.
+    abstain = (rng.random(n) < 0.1) & ~correct
+    answering = scoring.per_question_scores(correct, nothing, 0.9)
+    abstaining = scoring.per_question_scores(correct, abstain, 0.9)
+    out = scoring.compare_policies(
+        abstaining, answering, scoring.bootstrap_indices(n, resamples=1000)
+    )
+    assert out["difference"] == pytest.approx(abstaining.mean() - answering.mean())
+    assert out["ci_low"] > 0 and out["p_value"] < 0.01
+
+
+def test_paired_comparison_of_identical_policies_shows_no_difference():
+    scores = scoring.per_question_scores([True, False, True, True], [False] * 4, 0.5)
+    out = scoring.compare_policies(scores, scores, scoring.bootstrap_indices(4, resamples=100))
+    assert (out["difference"], out["ci_low"], out["ci_high"]) == (0.0, 0.0, 0.0)
+    assert out["p_value"] == 1.0
+
+
+def test_pairing_is_far_tighter_than_comparing_two_separate_intervals():
+    """The point of pairing: at t = 0.9 each score swings wildly, the difference barely does."""
+    rng = np.random.default_rng(0)
+    n = 2000
+    correct = rng.random(n) < 0.4
+    nothing = np.zeros(n, dtype=bool)
+    abstain = (rng.random(n) < 0.02) & ~correct  # the policies differ on 2% of questions
+    answering = scoring.per_question_scores(correct, nothing, 0.9)
+    abstaining = scoring.per_question_scores(correct, abstain, 0.9)
+    indices = scoring.bootstrap_indices(n, resamples=1000)
+
+    paired = scoring.compare_policies(abstaining, answering, indices)
+    width = paired["ci_high"] - paired["ci_low"]
+    separate = [scoring.score_interval(s, indices) for s in (answering, abstaining)]
+    independent = sum((high - low) ** 2 for low, high in separate) ** 0.5
+    assert width < independent / 5
+    assert paired["ci_low"] > 0  # and the improvement is still visible
+
+
+def test_summarize_adds_an_interval_only_when_asked():
+    correct, abstain = [True, False, True, True], [False, True, False, False]
+    point = scoring.summarize(correct, abstain, correct, 0.5)
+    assert "score_ci_low" not in point
+    with_ci = scoring.summarize(correct, abstain, correct, 0.5, scoring.bootstrap_indices(4, 200))
+    assert with_ci["score_ci_low"] <= point["score"] <= with_ci["score_ci_high"]
+    assert {k: v for k, v in with_ci.items() if not k.startswith("score_ci")} == point

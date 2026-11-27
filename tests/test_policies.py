@@ -1,8 +1,10 @@
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from src import infer, policies
+from src import data, infer, policies
 
 
 def test_answer_logits_masks_missing_options():
@@ -34,8 +36,9 @@ def test_fit_probe_finds_the_informative_layer():
     hidden[:, 1, 0] += 3 * correct  # only the second layer carries the signal
     index = np.arange(n)
     train, val = index < 360, (index >= 360) & (index < 480)
-    confidence, table = policies.fit_probe(hidden, correct, train, val, layers=[4, 8])
+    probe, table = policies.fit_probe(hidden, correct, train, val, layers=[4, 8])
     assert int(table[table["selected"]]["layer"].iloc[0]) == 8
+    confidence = probe.predict_proba(hidden[:, 1, :])[:, 1]  # layer 8 is position 1
     test = index >= 480
     assert confidence[test][correct[test]].mean() > confidence[test][~correct[test]].mean() + 0.3
 
@@ -60,3 +63,13 @@ def test_check_resumable_rejects_a_different_prefill(tmp_path):
     infer.check_resumable(tmp_path, "Answer:")
     with pytest.raises(SystemExit):
         infer.check_resumable(tmp_path, "The answer is (")
+
+
+def test_run_dir_keeps_mmlu_pro_in_place_and_separates_other_datasets():
+    out = Path("outputs")
+    assert infer.run_dir(out, "Qwen/Qwen3-4B", data.MMLU_PRO, "neutral") == Path(
+        "outputs/Qwen__Qwen3-4B/neutral"
+    )
+    assert infer.run_dir(out, "Qwen/Qwen3-4B", data.GPQA_DIAMOND, "p1_t0.9") == Path(
+        "outputs/Qwen__Qwen3-4B/gpqa_diamond/p1_t0.9"
+    )

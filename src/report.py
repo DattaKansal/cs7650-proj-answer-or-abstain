@@ -1,10 +1,20 @@
-"""Fit P3b and P4, score every policy on the test split, and write tables and figures.
+"""Fit the thresholded confidence signals on MMLU-Pro, then score every abstention policy.
 
-Expects the runs produced by src.infer for one model: neutral (with hidden states) and
-p1_t<t> for each confidence target. If a p2 run from src.generate exists, P2 is included.
+Two steps, because the out-of-distribution evaluation has to reuse what MMLU-Pro fitted:
 
-Usage:
     python -m src.report --run-dir outputs/Qwen__Qwen3-1.7B
+        Fits the temperature (P3b) and the probe (P4) on the MMLU-Pro train and val splits,
+        scores every policy on its test split, and saves the fitted pair to
+        <run-dir>/report/fit.joblib.
+
+    python -m src.report --run-dir outputs/Qwen__Qwen3-1.7B --dataset gpqa_diamond
+        Applies that saved temperature and probe to the GPQA Diamond runs and scores every
+        policy on all of its questions. Nothing is refitted, which is the point: the
+        signals have to transfer from MMLU-Pro, not be tuned on the new set.
+
+Expects the runs produced by src.infer for one model and dataset: neutral (with hidden
+states) and p1_t<t> for each confidence target. A p2 run from src.generate is picked up
+where it exists.
 """
 from __future__ import annotations
 
@@ -33,91 +43,272 @@ LOW_LETTER_MASS = 0.5
 BASELINE_COLOR = "#6b6a63"
 INK, MUTED, GRID = "#1f1f1d", "#6b6a63", "#e4e3dd"
 
+FIT_FILE = "fit.joblib"
+RESAMPLES = scoring.BOOTSTRAP_RESAMPLES
+DATASET_LABELS = {data.MMLU_PRO: "MMLU-Pro test", data.GPQA_DIAMOND: "GPQA Diamond"}
 
-def load_p1(run_dir: Path, t: float, qids: pd.Series) -> pd.DataFrame:
-    frame = infer.load_run(run_dir / infer.prompt_tag("p1", t)).set_index("qid")
+
+def load_p1(dataset_dir: Path, t: float, qids: pd.Series) -> pd.DataFrame:
+    frame = infer.load_run(dataset_dir / infer.prompt_tag("p1", t)).set_index("qid")
     return frame.loc[qids].reset_index()
 
 
-def evaluate(run_dir: Path, seed: int = data.DEFAULT_SEED):
-    neutral = infer.load_run(run_dir / "neutral")
-    meta = json.loads((run_dir / "neutral" / "meta.json").read_text())
-    hidden = policies.load_hidden(run_dir / "neutral")
-    if len(hidden) != len(neutral):
+def load_neutral(dataset_dir: Path) -> tuple[pd.DataFrame, dict, np.ndarray]:
+    """The neutral run, its metadata and its hidden states, all in one row order."""
+    frame = infer.load_run(dataset_dir / "neutral")
+    meta = json.loads((dataset_dir / "neutral" / "meta.json").read_text())
+    hidden = policies.load_hidden(dataset_dir / "neutral")
+    if len(hidden) != len(frame):
         raise ValueError("hidden states and logits have different numbers of rows")
+    return frame, meta, hidden
 
-    assignment = data.make_splits(neutral[["qid", "category"]].to_dict("records"), seed=seed)
-    split = neutral["qid"].map(assignment).to_numpy()
-    train, val, test = (split == s for s in ("train", "val", "test"))
-    reference = neutral["correct"].to_numpy()
-    gold = neutral["answer_index"].to_numpy()
-    math_heavy = neutral["category"].isin(data.MATH_HEAVY).to_numpy()
 
-    logits = policies.answer_logits(neutral)
-    temperature = policies.fit_temperature(logits[val], gold[val])
-    probe_confidence, probe_table = policies.fit_probe(
-        hidden, reference, train, val, meta["hidden_layers"]
-    )
-    # Each confidence signal is paired with the correctness of the answer it would give.
+def collect_signals(dataset_dir, frame, hidden, temperature, probe, layer_position):
+    """Each confidence signal paired with the correctness of the answer it would give."""
+    logits = policies.answer_logits(frame)
+    reference = frame["correct"].to_numpy()
     signals = {
         "P3": (policies.top_probability(logits), reference),
         "P3b": (policies.top_probability(logits, temperature), reference),
-        "P4": (probe_confidence, reference),
+        "P4": (probe.predict_proba(hidden[:, layer_position, :])[:, 1], reference),
     }
-    p2_parse_rate = None
-    if (run_dir / "p2").exists():
-        p2 = generate.load_run(run_dir / "p2").set_index("qid").loc[neutral["qid"]].reset_index()
+    parsed = None
+    if (dataset_dir / "p2").exists():
+        p2 = generate.load_run(dataset_dir / "p2").set_index("qid")
+        p2 = p2.loc[frame["qid"]].reset_index()
         signals["P2"] = (p2["confidence"].to_numpy(), p2["correct"].to_numpy())
-        p2_parse_rate = float(p2["parsed"][test].mean())
+        parsed = p2["parsed"].to_numpy()
+    return signals, parsed
 
-    subsets = {"all": test, "math_heavy": test & math_heavy, "other": test & ~math_heavy}
-    rows, flips = [], {}
+
+def subsets_of(frame: pd.DataFrame, mask: np.ndarray) -> dict[str, np.ndarray]:
+    math_heavy = frame["category"].isin(data.MATH_HEAVY).to_numpy()
+    return {"all": mask, "math_heavy": mask & math_heavy, "other": mask & ~math_heavy}
+
+
+# The two questions worth a significance test: does the policy beat answering everything,
+# and does it beat simply telling the model the rule?
+COMPARISON_REFERENCES = ("always_answer", "P1")
+
+
+def score_policies(dataset_dir, frame, signals, reference, subsets, resamples=RESAMPLES):
+    """Score P1 and every thresholded policy at each confidence target, per subset.
+
+    With `resamples` above zero every score also gets a bootstrap interval, and every policy
+    is compared against answering everything and against P1 on the same resampled questions.
+    """
+    bootstrap = {
+        subset: scoring.bootstrap_indices(int(mask.sum()), resamples) if resamples else None
+        for subset, mask in subsets.items()
+    }
+    rows, comparisons, flips = [], [], {}
     for t in prompts.THRESHOLDS:
-        p1 = load_p1(run_dir, t, neutral["qid"])
+        p1 = load_p1(dataset_dir, t, frame["qid"])
         decisions = {"P1": (p1["correct"].to_numpy(), p1["abstain"].to_numpy())}
-        for name, (conf, correct) in signals.items():
-            decisions[name] = (correct, scoring.threshold_policy(conf, t))
-        flips[t] = float((p1["answer_choice"] != neutral["answer_choice"])[test].mean())
-        for subset, mask in subsets.items():
-            for name, (correct, abstain) in decisions.items():
-                row = scoring.summarize(correct[mask], abstain[mask], reference[mask], t)
-                rows.append({"policy": name, "subset": subset, "n": int(mask.sum()), **row})
-    results = pd.DataFrame(rows)
+        for name, (confidence, correct) in signals.items():
+            decisions[name] = (correct, scoring.threshold_policy(confidence, t))
+        flips[t] = float((p1["answer_choice"] != frame["answer_choice"])[subsets["all"]].mean())
 
+        for subset, mask in subsets.items():
+            indices = bootstrap[subset]
+            per_question = {
+                name: scoring.per_question_scores(correct[mask], abstain[mask], t)
+                for name, (correct, abstain) in decisions.items()
+            }
+            per_question["always_answer"] = scoring.per_question_scores(
+                reference[mask], np.zeros(int(mask.sum()), dtype=bool), t
+            )
+            for name, (correct, abstain) in decisions.items():
+                row = scoring.summarize(correct[mask], abstain[mask], reference[mask], t, indices)
+                rows.append({"policy": name, "subset": subset, "n": int(mask.sum()), **row})
+                if indices is None:
+                    continue
+                for other in COMPARISON_REFERENCES:
+                    if other == name:
+                        continue
+                    comparisons.append(
+                        {
+                            "policy": name,
+                            "reference": other,
+                            "subset": subset,
+                            "t": t,
+                            "n": int(mask.sum()),
+                            **scoring.compare_policies(
+                                per_question[name], per_question[other], indices
+                            ),
+                        }
+                    )
+    return pd.DataFrame(rows), pd.DataFrame(comparisons), flips
+
+
+def signal_metrics(signals: dict, mask: np.ndarray) -> pd.DataFrame:
     from sklearn.metrics import roc_auc_score
 
-    signal_rows = [
-        {
-            "policy": name,
-            "auroc": roc_auc_score(correct[test], conf[test]),
-            "aurc": scoring.aurc(conf[test], correct[test]),
-            "ece": scoring.expected_calibration_error(conf[test], correct[test]),
-            "mean_confidence": float(conf[test].mean()),
-            "accuracy": float(correct[test].mean()),
-        }
-        for name, (conf, correct) in signals.items()
-    ]
-    low_mass = neutral["letter_mass"].to_numpy() < LOW_LETTER_MASS
+    return pd.DataFrame(
+        [
+            {
+                "policy": name,
+                "auroc": roc_auc_score(correct[mask], confidence[mask]),
+                "aurc": scoring.aurc(confidence[mask], correct[mask]),
+                "ece": scoring.expected_calibration_error(confidence[mask], correct[mask]),
+                "mean_confidence": float(confidence[mask].mean()),
+                "accuracy": float(correct[mask].mean()),
+            }
+            for name, (confidence, correct) in signals.items()
+        ]
+    )
+
+
+def risk_curves(signals: dict, mask: np.ndarray) -> dict:
+    return {
+        name: scoring.risk_coverage(confidence[mask], correct[mask])
+        for name, (confidence, correct) in signals.items()
+    }
+
+
+def letter_mass_summary(frame: pd.DataFrame) -> dict:
+    """How often the next token was not an answer letter at all, over the whole run."""
+    low = frame["letter_mass"].to_numpy() < LOW_LETTER_MASS
+    return {
+        "threshold": LOW_LETTER_MASS,
+        "count": int(low.sum()),
+        "share": float(low.mean()),
+        "by_category": frame.loc[low, "category"].value_counts().to_dict(),
+    }
+
+
+def evaluate(run_dir: Path, seed: int = data.DEFAULT_SEED, resamples: int = RESAMPLES) -> dict:
+    """Fit on the MMLU-Pro train and val splits, score every policy on its test split."""
+    dataset_dir = infer.dataset_dir(run_dir, data.MMLU_PRO)
+    frame, meta, hidden = load_neutral(dataset_dir)
+
+    assignment = data.make_splits(frame[["qid", "category"]].to_dict("records"), seed=seed)
+    split = frame["qid"].map(assignment).to_numpy()
+    train, val, test = (split == s for s in ("train", "val", "test"))
+    reference = frame["correct"].to_numpy()
+    gold = frame["answer_index"].to_numpy()
+
+    logits = policies.answer_logits(frame)
+    temperature = policies.fit_temperature(logits[val], gold[val])
+    probe, probe_table = policies.fit_probe(hidden, reference, train, val, meta["hidden_layers"])
+    chosen = probe_table[probe_table["selected"]].iloc[0]
+    layer_position = meta["hidden_layers"].index(int(chosen["layer"]))
+
+    signals, parsed = collect_signals(
+        dataset_dir, frame, hidden, temperature, probe, layer_position
+    )
+    results, comparisons, flips = score_policies(
+        dataset_dir, frame, signals, reference, subsets_of(frame, test), resamples
+    )
     summary = {
         "model": meta["model"],
+        "dataset": data.MMLU_PRO,
         "n_test": int(test.sum()),
         "test_accuracy": float(reference[test].mean()),
         "temperature": temperature,
-        "probe": probe_table[probe_table["selected"]].iloc[0].to_dict(),
+        "probe": chosen.to_dict(),
         "p1_answer_flip_rate": flips,
-        "p2_parse_rate": p2_parse_rate,
-        "neutral_low_letter_mass": {
-            "threshold": LOW_LETTER_MASS,
-            "count": int(low_mass.sum()),
-            "share": float(low_mass.mean()),
-            "by_category": neutral.loc[low_mass, "category"].value_counts().to_dict(),
+        "p2_parse_rate": None if parsed is None else float(parsed[test].mean()),
+        "bootstrap": {"resamples": resamples, "level": scoring.BOOTSTRAP_LEVEL},
+        "neutral_low_letter_mass": letter_mass_summary(frame),
+    }
+    # Everything another dataset needs to reuse these signals without refitting.
+    fit = {
+        "model": meta["model"],
+        "dataset": data.MMLU_PRO,
+        "prefill": meta["prefill"],
+        "seed": seed,
+        "temperature": temperature,
+        "probe": probe,
+        "layer": int(chosen["layer"]),
+        "n_train": int(train.sum()),
+    }
+    return {
+        "results": results,
+        "comparisons": comparisons,
+        "signals": signal_metrics(signals, test),
+        "probe_layers": probe_table,
+        "summary": summary,
+        "curves": risk_curves(signals, test),
+        "fit": fit,
+    }
+
+
+def evaluate_transfer(run_dir: Path, dataset: str, fit: dict, resamples: int = RESAMPLES) -> dict:
+    """Score every policy on another dataset, with MMLU-Pro's temperature and probe.
+
+    Nothing is refitted and there is no split: the whole set is held out by construction.
+    Transfer only means anything if the two runs are otherwise the same, so a different
+    model or prefill is an error rather than a footnote.
+    """
+    dataset_dir = infer.dataset_dir(run_dir, dataset)
+    frame, meta, hidden = load_neutral(dataset_dir)
+    if meta["model"] != fit["model"]:
+        raise ValueError(f"the fit is for {fit['model']}, this run for {meta['model']}")
+    if meta["prefill"] != fit["prefill"]:
+        raise ValueError(
+            f"the fit used prefill {fit['prefill']!r}, this run {meta['prefill']!r}"
+        )
+    if fit["layer"] not in meta["hidden_layers"]:
+        raise ValueError(
+            f"the probe reads layer {fit['layer']}, which this run did not save "
+            f"(it has {meta['hidden_layers']}); rerun src.infer with --save-hidden"
+        )
+
+    reference = frame["correct"].to_numpy()
+    signals, parsed = collect_signals(
+        dataset_dir,
+        frame,
+        hidden,
+        fit["temperature"],
+        fit["probe"],
+        meta["hidden_layers"].index(fit["layer"]),
+    )
+    everything = np.ones(len(frame), dtype=bool)
+    results, comparisons, flips = score_policies(
+        dataset_dir, frame, signals, reference, subsets_of(frame, everything), resamples
+    )
+    summary = {
+        "model": meta["model"],
+        "dataset": dataset,
+        "n_questions": int(len(frame)),
+        "accuracy": float(reference.mean()),
+        "fitted_on": {
+            "dataset": fit["dataset"],
+            "n_train": fit["n_train"],
+            "temperature": fit["temperature"],
+            "probe_layer": fit["layer"],
         },
+        "p1_answer_flip_rate": flips,
+        "p2_parse_rate": None if parsed is None else float(parsed.mean()),
+        "bootstrap": {"resamples": resamples, "level": scoring.BOOTSTRAP_LEVEL},
+        "neutral_low_letter_mass": letter_mass_summary(frame),
     }
-    curves = {
-        name: scoring.risk_coverage(conf[test], correct[test])
-        for name, (conf, correct) in signals.items()
+    return {
+        "results": results,
+        "comparisons": comparisons,
+        "signals": signal_metrics(signals, everything),
+        "summary": summary,
+        "curves": risk_curves(signals, everything),
     }
-    return results, pd.DataFrame(signal_rows), probe_table, summary, curves
+
+
+def save_fit(fit: dict, path: Path) -> None:
+    import joblib
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(fit, path)
+
+
+def load_fit(path: Path) -> dict:
+    import joblib
+
+    if not path.exists():
+        raise SystemExit(
+            f"no fitted signals at {path}; run `python -m src.report --run-dir <dir>` on "
+            f"{data.MMLU_PRO} first, or pass --fit"
+        )
+    return joblib.load(path)
 
 
 def _style(ax, xlabel: str, ylabel: str, title: str) -> None:
@@ -151,23 +342,25 @@ def _policy_lines(ax, results: pd.DataFrame, column: str) -> None:
     ax.set_xticks(list(positions), [f"{t:g}" for t in prompts.THRESHOLDS])
 
 
-def make_figures(results, probe_table, summary, curves, out_dir: Path) -> None:
+def make_figures(results, curves, out_dir: Path, model, accuracy, label, probe_table=None) -> None:
+    """Abstention, score and risk-coverage figures; the probe sweep only where it was fitted."""
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    model = summary["model"].split("/")[-1]
+    model = model.split("/")[-1]
     overall = results[results["subset"] == "all"]
     baselines = overall[overall["policy"] == "P1"].sort_values("t")
     positions = range(len(prompts.THRESHOLDS))
 
     fig, ax = plt.subplots(figsize=(7.6, 4))
     _policy_lines(ax, results, "abstention_rate")
-    ax.plot(positions, [1 - summary["test_accuracy"]] * len(prompts.THRESHOLDS), color=BASELINE_COLOR,
+    ax.plot(positions, [1 - accuracy] * len(prompts.THRESHOLDS), color=BASELINE_COLOR,
             linestyle="--", linewidth=1.5, label="Oracle (abstain when wrong)")
     ax.set_ylim(0, 1)
-    _style(ax, "Confidence target t", "Abstention rate", f"Abstention rate by target ({model}, MMLU-Pro test)")
+    _style(ax, "Confidence target t", "Abstention rate",
+           f"Abstention rate by target ({model}, {label})")
     _legend_outside(ax)
     fig.tight_layout()
     fig.savefig(out_dir / "abstention_vs_t.png", dpi=200, bbox_inches="tight")
@@ -184,7 +377,7 @@ def make_figures(results, probe_table, summary, curves, out_dir: Path) -> None:
     ax.minorticks_off()
     ax.axhline(0, color=BASELINE_COLOR, linewidth=1, label="Always abstain")
     _style(ax, "Confidence target t", "Penalized score per question (symlog)",
-           f"Penalized score by target ({model}, MMLU-Pro test)")
+           f"Penalized score by target ({model}, {label})")
     _legend_outside(ax)
     fig.tight_layout()
     fig.savefig(out_dir / "score_vs_t.png", dpi=200, bbox_inches="tight")
@@ -193,17 +386,19 @@ def make_figures(results, probe_table, summary, curves, out_dir: Path) -> None:
     fig, ax = plt.subplots(figsize=(7.6, 4))
     for name, (coverage, risk) in curves.items():
         ax.plot(coverage, risk, color=POLICY_COLORS[name], linewidth=2, label=POLICY_LABELS[name])
-    ax.axhline(1 - summary["test_accuracy"], color=BASELINE_COLOR, linestyle=":", linewidth=1.5,
+    ax.axhline(1 - accuracy, color=BASELINE_COLOR, linestyle=":", linewidth=1.5,
                label="Always answer")
     ax.set_xlim(0.02, 1)
     ax.set_ylim(0, 1)
     _style(ax, "Coverage (share of questions answered)", "Selective risk (error rate on answered)",
-           f"Risk-coverage ({model}, MMLU-Pro test)")
+           f"Risk-coverage ({model}, {label})")
     _legend_outside(ax)
     fig.tight_layout()
     fig.savefig(out_dir / "risk_coverage.png", dpi=200, bbox_inches="tight")
     plt.close(fig)
 
+    if probe_table is None:  # nothing was fitted here, so there is no layer sweep to show
+        return
     best_c = probe_table.loc[probe_table.groupby("layer")["val_log_loss"].idxmin()]
     fig, ax = plt.subplots(figsize=(6, 4))
     ax.plot(best_c["layer"], best_c["val_auroc"], color=POLICY_COLORS["P4"], marker="D",
@@ -221,32 +416,63 @@ def make_figures(results, probe_table, summary, curves, out_dir: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-dir", type=Path, required=True)
-    parser.add_argument("--out", type=Path, default=None, help="default: <run-dir>/report")
+    parser.add_argument("--dataset", choices=data.DATASETS, default=data.MMLU_PRO)
+    parser.add_argument("--fit", type=Path, default=None,
+                        help="fitted signals to transfer; default: <run-dir>/report/fit.joblib")
+    parser.add_argument("--out", type=Path, default=None,
+                        help="default: <run-dir>/[<dataset>/]report")
+    parser.add_argument("--bootstrap", type=int, default=RESAMPLES,
+                        help="paired bootstrap resamples; 0 skips the intervals")
     args = parser.parse_args()
-    out_dir = args.out or args.run_dir / "report"
+    out_dir = args.out or infer.dataset_dir(args.run_dir, args.dataset) / "report"
     out_dir.mkdir(parents=True, exist_ok=True)
+    fit_path = args.fit or args.run_dir / "report" / FIT_FILE
 
-    results, signals, probe_table, summary, curves = evaluate(args.run_dir)
+    if args.dataset == data.MMLU_PRO:
+        report = evaluate(args.run_dir, resamples=args.bootstrap)
+        save_fit(report["fit"], fit_path)
+    else:
+        fit = load_fit(fit_path)
+        report = evaluate_transfer(args.run_dir, args.dataset, fit, resamples=args.bootstrap)
+
+    results, summary = report["results"], report["summary"]
     results.to_csv(out_dir / "results.csv", index=False)
-    signals.to_csv(out_dir / "signals.csv", index=False)
-    probe_table.to_csv(out_dir / "probe_layers.csv", index=False)
+    report["signals"].to_csv(out_dir / "signals.csv", index=False)
+    if not report["comparisons"].empty:
+        report["comparisons"].to_csv(out_dir / "comparisons.csv", index=False)
+    if "probe_layers" in report:
+        report["probe_layers"].to_csv(out_dir / "probe_layers.csv", index=False)
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
-    make_figures(results, probe_table, summary, curves, out_dir)
+    accuracy = summary.get("test_accuracy", summary.get("accuracy"))
+    make_figures(results, report["curves"], out_dir, summary["model"], accuracy,
+                 DATASET_LABELS[args.dataset], report.get("probe_layers"))
 
     pd.set_option("display.width", 200)
     print(json.dumps(summary, indent=2))
-    print("\nConfidence signals (test split):")
-    print(signals.round(3).to_string(index=False))
+    print("\nConfidence signals:")
+    print(report["signals"].round(3).to_string(index=False))
+    score_columns = ["policy", "t", "score"]
+    if "score_ci_low" in results:
+        score_columns += ["score_ci_low", "score_ci_high"]
+    score_columns += ["abstention_rate", "selective_accuracy", "regret"]
     for subset in ("all", "math_heavy", "other"):
-        print(f"\nPolicies on test split, subset = {subset}:")
+        print(f"\nPolicies, subset = {subset}:")
         view = results[results["subset"] == subset]
-        print(view[["policy", "t", "score", "abstention_rate", "selective_accuracy", "regret"]]
-              .round(3).to_string(index=False))
+        print(view[score_columns].round(3).to_string(index=False))
     baseline = results[(results["subset"] == "all") & (results["policy"] == "P1")]
     print("\nBaselines (all):")
     print(baseline[["t", "always_answer_score", "always_abstain_score", "oracle_score"]]
           .round(3).to_string(index=False))
-    print(f"\nWrote tables and figures to {out_dir}")
+    comparisons = report["comparisons"]
+    if not comparisons.empty:
+        print(f"\nPaired bootstrap, subset = all ({args.bootstrap} resamples, "
+              f"{scoring.BOOTSTRAP_LEVEL:.0%} intervals):")
+        view = comparisons[comparisons["subset"] == "all"]
+        print(view[["policy", "reference", "t", "difference", "ci_low", "ci_high", "p_value"]]
+              .round(3).to_string(index=False))
+    if args.dataset == data.MMLU_PRO:
+        print(f"\nSaved the fitted temperature and probe to {fit_path}")
+    print(f"Wrote tables and figures to {out_dir}")
 
 
 if __name__ == "__main__":

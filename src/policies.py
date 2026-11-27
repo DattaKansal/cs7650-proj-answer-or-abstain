@@ -62,7 +62,8 @@ def fit_probe(hidden, correct, train, val, layers, regularization=PROBE_REGULARI
 
     Fits one probe per (layer, C) on the train rows and picks the pair with the lowest
     validation log loss, since the policy thresholds the predicted probability directly.
-    Returns the chosen probe's p(correct) for every question and the selection table.
+    Returns the chosen probe and the selection table; the caller reads p(correct) off the
+    probe itself, so the same fitted object can be reused on another dataset.
     """
     from sklearn.linear_model import LogisticRegression
     from sklearn.metrics import log_loss, roc_auc_score
@@ -86,7 +87,7 @@ def fit_probe(hidden, correct, train, val, layers, regularization=PROBE_REGULARI
             }
             rows.append(row)
             if best is None or row["val_log_loss"] < best[0]["val_log_loss"]:
-                best = (row, probe.predict_proba(x)[:, 1])
+                best = (row, probe)
     table = pd.DataFrame(rows)
     table["selected"] = (table["layer"] == best[0]["layer"]) & (table["C"] == best[0]["C"])
     return best[1], table

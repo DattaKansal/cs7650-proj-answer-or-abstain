@@ -3,6 +3,7 @@ transformers>=4.51
 accelerate
 datasets
 scikit-learn
+joblib
 numpy
 pandas
 pyarrow
