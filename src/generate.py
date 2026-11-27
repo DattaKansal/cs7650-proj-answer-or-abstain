@@ -1,11 +1,13 @@
 """P2: generate "The answer is (<letter>). Confidence: <0-100>" replies and parse them.
 
 Greedy decoding of a few tokens per question. Output is written in resumable chunks under
-<out>/<model>/p2/, one row per question with the raw reply and the parsed fields.
+<out>/<model>/[<dataset>/]p2/, one row per question with the raw reply and the
+parsed fields.
 
 Usage:
     python -m src.generate --model Qwen/Qwen3-1.7B
     python -m src.generate --model Qwen/Qwen3-1.7B --limit 200   # pilot
+    python -m src.generate --model Qwen/Qwen3-1.7B --dataset gpqa_diamond
 """
 from __future__ import annotations
 
@@ -35,12 +37,14 @@ def parse_reply(reply: str, n_options: int, prefill: str) -> tuple[int, float, b
 def run(args: argparse.Namespace) -> Path:
     device = args.device or infer.pick_device()
     dtype = infer.pick_dtype(args.dtype, device)
-    out_dir = args.out / args.model.replace("/", "__") / "p2"
+    out_dir = infer.run_dir(args.out, args.model, args.dataset, "p2")
     if args.limit:
         out_dir = out_dir.with_name(out_dir.name + f"_pilot{args.limit}")
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    questions = infer.select_questions(data.load_mmlu_pro(), args.limit, args.seed)
+    questions = infer.select_questions(
+        data.load_questions(args.dataset, seed=args.seed), args.limit, args.seed
+    )
     tokenizer, model = infer.load_model(args.model, device, dtype)
     texts = [
         infer.render_chat(tokenizer, prompts.p2_prompt(q["question"], q["options"]), args.prefill)
@@ -54,6 +58,7 @@ def run(args: argparse.Namespace) -> Path:
         json.dumps(
             {
                 "model": args.model,
+                "dataset": args.dataset,
                 "prompt": "p2",
                 "prefill": args.prefill,
                 "max_new_tokens": MAX_NEW_TOKENS,
@@ -133,6 +138,7 @@ def print_summary(out_dir: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default="Qwen/Qwen3-1.7B")
+    parser.add_argument("--dataset", choices=data.DATASETS, default=data.MMLU_PRO)
     parser.add_argument("--prefill", default=infer.DEFAULT_PREFILL)
     parser.add_argument("--limit", type=int, default=None, help="random subset size for pilots")
     parser.add_argument("--seed", type=int, default=0)

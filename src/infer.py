@@ -2,12 +2,14 @@
 
 For each question we read the next-token logits at the answer position and keep one logit
 per letter A-K. Optionally we also save the last-token residual stream at every 4th layer.
-Output is written in resumable chunks under <out>/<model>/<prompt tag>/.
+Output is written in resumable chunks under <out>/<model>/[<dataset>/]<prompt tag>/.
 
 Usage:
     python -m src.infer --model Qwen/Qwen3-1.7B --prompt neutral --save-hidden
     python -m src.infer --model Qwen/Qwen3-1.7B --prompt p1 --t 0.75
     python -m src.infer --model Qwen/Qwen3-1.7B --prompt neutral --limit 200   # pilot
+    python -m src.infer --model Qwen/Qwen3-1.7B --prompt neutral --save-hidden \
+        --dataset gpqa_diamond                                                 # OOD set
 """
 from __future__ import annotations
 
@@ -42,6 +44,16 @@ def pick_dtype(name: str, device: str) -> torch.dtype:
 
 def prompt_tag(kind: str, t: float | None) -> str:
     return kind if kind == "neutral" else f"p1_t{t:g}"
+
+
+def dataset_dir(base: Path, dataset: str) -> Path:
+    """Non-primary datasets live in a folder of their own, so MMLU-Pro paths stay unchanged."""
+    return base if dataset == data.MMLU_PRO else base / dataset
+
+
+def run_dir(out: Path, model: str, dataset: str, tag: str) -> Path:
+    """<out>/<model>/<tag> for MMLU-Pro, <out>/<model>/<dataset>/<tag> for the others."""
+    return dataset_dir(out / model.replace("/", "__"), dataset) / tag
 
 
 def build_prompt(question: dict, kind: str, t: float | None) -> str:
@@ -136,12 +148,14 @@ def select_questions(questions: list[dict], limit: int | None, seed: int) -> lis
 def run(args: argparse.Namespace) -> Path:
     device = args.device or pick_device()
     dtype = pick_dtype(args.dtype, device)
-    out_dir = args.out / args.model.replace("/", "__") / prompt_tag(args.prompt, args.t)
+    out_dir = run_dir(args.out, args.model, args.dataset, prompt_tag(args.prompt, args.t))
     if args.limit:
         out_dir = out_dir.with_name(out_dir.name + f"_pilot{args.limit}")
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    questions = select_questions(data.load_mmlu_pro(), args.limit, args.seed)
+    questions = select_questions(
+        data.load_questions(args.dataset, seed=args.seed), args.limit, args.seed
+    )
 
     tokenizer, model = load_model(args.model, device, dtype)
 
@@ -161,6 +175,7 @@ def run(args: argparse.Namespace) -> Path:
         json.dumps(
             {
                 "model": args.model,
+                "dataset": args.dataset,
                 "prompt": args.prompt,
                 "t": args.t,
                 "prefill": args.prefill,
@@ -254,6 +269,7 @@ def print_summary(out_dir: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default="Qwen/Qwen3-1.7B")
+    parser.add_argument("--dataset", choices=data.DATASETS, default=data.MMLU_PRO)
     parser.add_argument("--prompt", choices=["neutral", "p1"], default="neutral")
     parser.add_argument("--t", type=float, default=None, help="confidence target for p1")
     parser.add_argument("--save-hidden", action="store_true")

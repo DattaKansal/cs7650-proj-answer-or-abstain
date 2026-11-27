@@ -20,6 +20,7 @@ from . import data, infer, prompts
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default="Qwen/Qwen3-1.7B")
+    parser.add_argument("--dataset", choices=data.DATASETS, default=data.MMLU_PRO)
     parser.add_argument("--n", type=int, default=200)
     parser.add_argument("--show", type=int, default=6, help="questions to print top tokens for")
     parser.add_argument("--prefills", nargs="+", default=["", "Answer:", infer.DEFAULT_PREFILL])
@@ -35,7 +36,9 @@ def main() -> None:
     token_ids = infer.letter_token_ids(tokenizer)
     print("letter token ids:", dict(zip(prompts.ALL_LETTERS, token_ids)))
 
-    questions = infer.select_questions(data.load_mmlu_pro(), args.n, args.seed)
+    questions = infer.select_questions(
+        data.load_questions(args.dataset, seed=args.seed), args.n, args.seed
+    )
     n_options = np.array([len(q["options"]) for q in questions])
     gold = np.array([q["answer_index"] for q in questions])
     math_heavy = np.array([q["math_heavy"] for q in questions])

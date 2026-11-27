@@ -63,3 +63,61 @@ def test_splits_are_stratified_and_deterministic():
     assert Counter(first.values()) == {"train": 120, "val": 40, "test": 40}
     math_split = Counter(first[q["qid"]] for q in questions if q["category"] == "math")
     assert math_split == {"train": 60, "val": 20, "test": 20}
+
+
+GPQA_ROW = {
+    "Question": "  Which particle mediates the strong force?  ",
+    "Correct Answer": " gluon ",
+    "Incorrect Answer 1": "photon",
+    "Incorrect Answer 2": "W boson",
+    "Incorrect Answer 3": "graviton",
+    "Subdomain": "High-energy particle physics",
+    "High-level domain": "Physics",
+    "Record ID": "recABC",
+}
+
+
+def test_gpqa_question_shuffles_options_and_tracks_the_answer():
+    positions = set()
+    for qid in range(20):
+        q = data.gpqa_question(GPQA_ROW, qid)
+        assert sorted(q["options"]) == ["W boson", "gluon", "graviton", "photon"]
+        assert q["options"][q["answer_index"]] == "gluon"
+        assert q["question"] == "Which particle mediates the strong force?"
+        assert (q["qid"], q["category"], q["math_heavy"]) == (qid, "physics", True)
+        assert q["record_id"] == "recABC"
+        positions.add(q["answer_index"])
+    assert positions == {0, 1, 2, 3}  # the answer is not pinned to one letter
+
+
+def test_gpqa_shuffle_is_deterministic_per_question_and_seed():
+    assert data.gpqa_question(GPQA_ROW, 7) == data.gpqa_question(GPQA_ROW, 7)
+    orders = {
+        seed: [data.gpqa_question(GPQA_ROW, qid, seed=seed)["answer_index"] for qid in range(20)]
+        for seed in (0, 1)
+    }
+    assert orders[0] != orders[1]
+
+
+def test_gpqa_question_drops_a_repeated_distractor():
+    row = GPQA_ROW | {"Incorrect Answer 3": " W boson"}
+    q = data.gpqa_question(row, 3)
+    assert sorted(q["options"]) == ["W boson", "gluon", "photon"]
+    assert q["options"][q["answer_index"]] == "gluon"
+
+
+def test_gpqa_question_rejects_bad_rows():
+    with pytest.raises(ValueError, match="missing columns"):
+        data.gpqa_question({k: v for k, v in GPQA_ROW.items() if k != "Correct Answer"}, 0)
+    with pytest.raises(ValueError, match="empty"):
+        data.gpqa_question(GPQA_ROW | {"Incorrect Answer 1": "  "}, 0)
+
+
+def test_biology_questions_are_not_math_heavy():
+    q = data.gpqa_question(GPQA_ROW | {"High-level domain": "Biology"}, 0)
+    assert (q["category"], q["math_heavy"]) == ("biology", False)
+
+
+def test_load_questions_rejects_an_unknown_dataset():
+    with pytest.raises(ValueError, match="unknown dataset"):
+        data.load_questions("squad")
