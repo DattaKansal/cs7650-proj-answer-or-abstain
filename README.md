@@ -104,6 +104,7 @@ test split (2,407 questions):
 | File | Contents |
 |---|---|
 | `results.csv` | One row per policy, confidence target and subject group (`all`, `math_heavy`, `other`): penalized score and regret with their bootstrap intervals, abstention rate, selective accuracy, baselines and oracle score |
+| `subject_results.csv` | MMLU-Pro test results per subject, policy and confidence target: question count, abstention rate, accuracy on answered questions (blank when all abstain) and mean penalized score |
 | `comparisons.csv` | Paired bootstrap of each policy against answering everything and against P1: score difference, interval and two-sided p-value |
 | `signals.csv` | Per confidence signal: AUROC with its bootstrap interval, AURC, expected calibration error, mean confidence, accuracy |
 | `summary.json` | Test accuracy, fitted temperature, selected probe layer, P1 answer-flip rates, P2 parse rate |

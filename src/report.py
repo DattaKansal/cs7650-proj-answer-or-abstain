@@ -99,7 +99,7 @@ def bootstrap_for(subsets: dict, resamples: int) -> dict:
     }
 
 
-def score_policies(dataset_dir, frame, signals, reference, subsets, bootstrap):
+def score_policies(dataset_dir, frame, signals, reference, subsets, bootstrap, *, by_subject=False):
     """Score P1 and every thresholded policy at each confidence target, per subset.
 
     Given bootstrap indices, the score and regret of each policy also get an interval, and
@@ -107,6 +107,15 @@ def score_policies(dataset_dir, frame, signals, reference, subsets, bootstrap):
     resampled questions.
     """
     rows, comparisons, flips = [], [], {}
+    subject_rows = []
+    subject_groups = {}
+    if by_subject:
+        categories = frame["category"].to_numpy()
+        test = subsets["all"]
+        subject_groups = {
+            subject: test & (categories == subject)
+            for subject in sorted(set(categories[test]))
+        }
     for t in prompts.THRESHOLDS:
         p1 = load_p1(dataset_dir, t, frame["qid"])
         decisions = {"P1": (p1["correct"].to_numpy(), p1["abstain"].to_numpy())}
@@ -143,7 +152,19 @@ def score_policies(dataset_dir, frame, signals, reference, subsets, bootstrap):
                             ),
                         }
                     )
-    return pd.DataFrame(rows), pd.DataFrame(comparisons), flips
+        for subject, mask in subject_groups.items():
+            for name, (correct, abstain) in decisions.items():
+                correct, abstain = correct[mask], abstain[mask]
+                subject_rows.append({
+                    "subject": subject,
+                    "policy": name,
+                    "t": t,
+                    "n": len(correct),
+                    "abstention_rate": scoring.abstention_rate(abstain),
+                    "selective_accuracy": scoring.selective_accuracy(correct, abstain),
+                    "score": scoring.penalized_score(correct, abstain, t),
+                })
+    return pd.DataFrame(rows), pd.DataFrame(comparisons), flips, pd.DataFrame(subject_rows)
 
 
 def signal_metrics(signals: dict, mask: np.ndarray, indices=None) -> pd.DataFrame:
@@ -206,8 +227,8 @@ def evaluate(run_dir: Path, seed: int = data.DEFAULT_SEED, resamples: int = RESA
     )
     subsets = subsets_of(frame, test)
     bootstrap = bootstrap_for(subsets, resamples)
-    results, comparisons, flips = score_policies(
-        dataset_dir, frame, signals, reference, subsets, bootstrap
+    results, comparisons, flips, subject_results = score_policies(
+        dataset_dir, frame, signals, reference, subsets, bootstrap, by_subject=True
     )
     summary = {
         "model": meta["model"],
@@ -234,6 +255,7 @@ def evaluate(run_dir: Path, seed: int = data.DEFAULT_SEED, resamples: int = RESA
     }
     return {
         "results": results,
+        "subject_results": subject_results,
         "comparisons": comparisons,
         "signals": signal_metrics(signals, test, bootstrap["all"]),
         "probe_layers": probe_table,
@@ -276,7 +298,7 @@ def evaluate_transfer(run_dir: Path, dataset: str, fit: dict, resamples: int = R
     everything = np.ones(len(frame), dtype=bool)
     subsets = subsets_of(frame, everything)
     bootstrap = bootstrap_for(subsets, resamples)
-    results, comparisons, flips = score_policies(
+    results, comparisons, flips, _ = score_policies(
         dataset_dir, frame, signals, reference, subsets, bootstrap
     )
     summary = {
@@ -448,6 +470,8 @@ def main() -> None:
 
     results, summary = report["results"], report["summary"]
     results.to_csv(out_dir / "results.csv", index=False)
+    if "subject_results" in report:
+        report["subject_results"].to_csv(out_dir / "subject_results.csv", index=False)
     report["signals"].to_csv(out_dir / "signals.csv", index=False)
     if not report["comparisons"].empty:
         report["comparisons"].to_csv(out_dir / "comparisons.csv", index=False)

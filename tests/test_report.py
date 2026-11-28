@@ -1,5 +1,8 @@
 """End-to-end tests of the report pipeline on synthetic runs (see tests/synthetic.py)."""
+import sys
+
 import numpy as np
+import pandas as pd
 import pytest
 import synthetic
 
@@ -129,3 +132,30 @@ def test_transfer_also_reports_paired_comparisons(run_dir, mmlu):
     assert set(comparisons["reference"]) == {"always_answer", "P1"}
     assert set(comparisons["n"]) == set(transfer["results"]["n"])
     assert (comparisons["p_value"] > 0).all()  # the +1 smoothing keeps it off zero
+
+
+def test_report_cli_exports_subject_results(run_dir, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        sys, "argv",
+        ["src.report", "--run-dir", str(run_dir), "--out", str(tmp_path), "--bootstrap", "0"],
+    )
+    report.main()
+
+    subjects = pd.read_csv(tmp_path / "subject_results.csv")
+    overall = pd.read_csv(tmp_path / "results.csv").query("subset == 'all'")
+    assert not subjects.duplicated(["subject", "policy", "t"]).any()
+    assert len(subjects) == 4 * len(overall)
+    assert set(subjects["n"]) == {16}
+    for row in overall.itertuples():
+        group = subjects[(subjects["policy"] == row.policy) & (subjects["t"] == row.t)]
+        assert group["n"].sum() == row.n
+        assert np.average(group["score"], weights=group["n"]) == pytest.approx(row.score)
+        assert np.average(group["abstention_rate"], weights=group["n"]) == pytest.approx(
+            row.abstention_rate
+        )
+        answered = group["n"] * (1 - group["abstention_rate"])
+        if answered.sum():
+            assert np.average(
+                group["selective_accuracy"].fillna(0), weights=answered
+            ) == pytest.approx(row.selective_accuracy)
+        assert group.loc[answered == 0, "selective_accuracy"].isna().all()
