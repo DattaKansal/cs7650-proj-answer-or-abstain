@@ -121,3 +121,27 @@ These files are copied from `outputs/<model>/report/` after a run, by section 7 
 hidden states, which are not committed, so it has to happen where the runs live. The
 snapshots here predate the bootstrap: they carry no intervals and no `comparisons.csv` until
 the reports are rerun. `--bootstrap 0` skips the resampling when iterating on a run.
+
+### Subject-level findings on MMLU-Pro
+
+The subject tables cover 14 subjects and 2,407 held-out questions per model.
+At the 90% confidence target, a wrong answer costs nine points. The
+hidden-state probe (P4) abstained much more often than the prompt-only
+policy (P1), bringing the mean penalized score slightly above zero for both models.
+
+| Model | P1 abstention | P1 score per question | P4 abstention | P4 score per question |
+|---|---:|---:|---:|---:|
+| Qwen3-1.7B | 22.4% | −4.355 | 98.9% | +0.007 |
+| Qwen3-4B | 4.4% | −4.399 | 93.5% | +0.048 |
+
+Law had the lowest prompt-only score per question for both models (−6.695
+for 1.7B and −6.423 for 4B). For 4B, law, math, and physics together accounted
+for 37% of the total net points lost under P1. This share weights each
+subject's mean score by its question count. The probe abstained on every
+law question for both models, earning zero points in that subject. On 4B
+math and physics questions, it earned +0.026 and +0.015 points per question,
+respectively.
+
+Across the full 4B test split, the probe improved the score by 4.45 points
+per question over P1 at this target (95% paired bootstrap interval: 4.25 to
+4.65). The subject-specific scores are descriptive point estimates.
