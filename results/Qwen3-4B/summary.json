@@ -1,5 +1,6 @@
 {
   "model": "Qwen/Qwen3-4B",
+  "dataset": "mmlu_pro",
   "n_test": 2407,
   "test_accuracy": 0.4362276692978812,
   "temperature": 6.029783583984762,
@@ -18,6 +19,10 @@
     "0.9": 0.12671375155795597
   },
   "p2_parse_rate": 0.9995845450768591,
+  "bootstrap": {
+    "resamples": 2000,
+    "level": 0.95
+  },
   "neutral_low_letter_mass": {
     "threshold": 0.5,
     "count": 21,
