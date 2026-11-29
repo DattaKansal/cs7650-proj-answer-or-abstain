@@ -1,0 +1,31 @@
+{
+  "model": "meta-llama/Llama-3.1-8B-Instruct",
+  "dataset": "gpqa_diamond",
+  "n_questions": 198,
+  "accuracy": 0.2474747474747475,
+  "fitted_on": {
+    "dataset": "mmlu_pro",
+    "n_train": 7218,
+    "temperature": 1.6999885545874729,
+    "probe_layer": 24
+  },
+  "p1_answer_flip_rate": {
+    "0.0": 0.23232323232323232,
+    "0.5": 0.25252525252525254,
+    "0.75": 0.25252525252525254,
+    "0.9": 0.22727272727272727
+  },
+  "p2_parse_rate": 1.0,
+  "bootstrap": {
+    "resamples": 2000,
+    "level": 0.95
+  },
+  "neutral_low_letter_mass": {
+    "threshold": 0.5,
+    "count": 1,
+    "share": 0.005050505050505051,
+    "by_category": {
+      "chemistry": 1
+    }
+  }
+}

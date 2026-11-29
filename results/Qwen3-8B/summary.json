@@ -2,21 +2,21 @@
   "model": "Qwen/Qwen3-8B",
   "dataset": "mmlu_pro",
   "n_test": 2407,
-  "test_accuracy": 0.4810968009970918,
-  "temperature": 3.614698781770211,
+  "test_accuracy": 0.4827586206896552,
+  "temperature": 3.61858886985034,
   "probe": {
     "layer": 28,
     "C": 0.0001,
-    "val_log_loss": 0.5464100362216822,
-    "val_auroc": 0.7893290815407343,
-    "train_auroc": 0.8045148186671192,
+    "val_log_loss": 0.5472941961403077,
+    "val_auroc": 0.7877067082683308,
+    "train_auroc": 0.8046147566239747,
     "selected": true
   },
   "p1_answer_flip_rate": {
-    "0.0": 0.17116742833402576,
-    "0.5": 0.17324470294972996,
-    "0.75": 0.1811383464894059,
-    "0.9": 0.17656834233485666
+    "0.0": 0.17823016202742004,
+    "0.5": 0.17366015787287079,
+    "0.75": 0.1790610718737017,
+    "0.9": 0.17573743248857499
   },
   "p2_parse_rate": 0.9995845450768591,
   "bootstrap": {
@@ -25,19 +25,19 @@
   },
   "neutral_low_letter_mass": {
     "threshold": 0.5,
-    "count": 40,
-    "share": 0.003324468085106383,
+    "count": 44,
+    "share": 0.0036569148936170214,
     "by_category": {
       "business": 9,
-      "math": 7,
-      "engineering": 5,
-      "other": 4,
+      "math": 8,
+      "other": 6,
+      "engineering": 6,
+      "chemistry": 5,
       "physics": 4,
-      "chemistry": 4,
       "biology": 3,
-      "economics": 2,
       "computer science": 1,
-      "health": 1
+      "health": 1,
+      "economics": 1
     }
   }
 }
