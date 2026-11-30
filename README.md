@@ -98,8 +98,8 @@ which are not committed.
 
 ## Results
 
-`results/` holds a snapshot of the report output for each model run so far, on the MMLU-Pro
-test split (2,407 questions):
+`results/` holds a snapshot of the report output for Qwen3-1.7B, Qwen3-4B, Qwen3-8B and
+Llama-3.1-8B-Instruct on the MMLU-Pro test split (2,407 questions):
 
 | File | Contents |
 |---|---|
@@ -118,9 +118,7 @@ under `fitted_on`.
 
 These files are copied from `outputs/<model>/report/` after a run, by section 7 of
 `notebooks/colab_runs.ipynb`. Rerunning `python -m src.report` needs the model outputs and
-hidden states, which are not committed, so it has to happen where the runs live. The
-snapshots here predate the bootstrap: they carry no intervals and no `comparisons.csv` until
-the reports are rerun. `--bootstrap 0` skips the resampling when iterating on a run.
+hidden states, which are not committed, so it has to happen where the runs live. `--bootstrap 0` skips the resampling when iterating on a run.
 
 ### Subject-level findings on MMLU-Pro
 
