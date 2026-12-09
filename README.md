@@ -123,23 +123,33 @@ hidden states, which are not committed, so it has to happen where the runs live.
 ### Subject-level findings on MMLU-Pro
 
 The subject tables cover 14 subjects and 2,407 held-out questions per model.
-At the 90% confidence target, a wrong answer costs nine points. The
-hidden-state probe (P4) abstained much more often than the prompt-only
-policy (P1), bringing the mean penalized score slightly above zero for both models.
+At the 90% confidence target, a wrong answer costs nine points. The hidden-state
+probe (P4) earned a positive mean score for every model while answering only
+1.1% to 6.5% of questions. The prompt-only policy (P1) scored below zero for
+every model.
 
-| Model | P1 abstention | P1 score per question | P4 abstention | P4 score per question |
-|---|---:|---:|---:|---:|
-| Qwen3-1.7B | 22.4% | −4.355 | 98.9% | +0.007 |
-| Qwen3-4B | 4.4% | −4.399 | 93.5% | +0.048 |
+| Model | P1 abstention | P1 score per question | P4 abstention | P4 score per question | Lowest-scoring P1 subject |
+|---|---:|---:|---:|---:|---|
+| Qwen3-1.7B | 22.4% | −4.355 | 98.9% | +0.007 | Law (−6.695) |
+| Qwen3-4B | 4.4% | −4.399 | 93.5% | +0.048 | Law (−6.423) |
+| Qwen3-8B | 3.5% | −4.191 | 93.7% | +0.050 | Law (−5.923) |
+| Llama-3.1-8B-Instruct | 0.4% | −5.078 | 93.7% | +0.026 | Math (−6.541) |
 
-Law had the lowest prompt-only score per question for both models (−6.695
-for 1.7B and −6.423 for 4B). For 4B, law, math, and physics together accounted
-for 37% of the total net points lost under P1. This share weights each
-subject's mean score by its question count. The probe abstained on every
-law question for both models, earning zero points in that subject. On 4B
-math and physics questions, it earned +0.026 and +0.015 points per question,
-respectively.
+Law was the lowest-scoring P1 subject for all three Qwen3 models. Law, math,
+and physics together accounted for 35% to 39% of net points lost under P1
+across the Qwen3 models, including 37% for Qwen3-4B. These shares weight each
+subject's mean score by its question count.
 
-Across the full 4B test split, the probe improved the score by 4.45 points
-per question over P1 at this target (95% paired bootstrap interval: 4.25 to
-4.65). The subject-specific scores are descriptive point estimates.
+All three Qwen3 probes abstained on every law question. The Llama probe
+answered three of 220 law questions and got all three right. It earned small
+positive scores in math and chemistry, its two lowest-scoring P1 subjects,
+and lost points in philosophy (−0.150) and economics (−0.101).
+
+The Qwen3-8B probe scored above zero in 13 of 14 subjects and earned zero
+in law. The Qwen3-1.7B probe abstained on every question in 10 of 14 subjects.
+These subject-level scores are descriptive point estimates.
+
+Across the full test split, P4 improved the mean score over P1 by 4.36 points
+for Qwen3-1.7B (95% paired bootstrap interval 4.18 to 4.54), 4.45 for Qwen3-4B
+(4.25 to 4.65), 4.24 for Qwen3-8B (4.04 to 4.44), and 5.10 for
+Llama-3.1-8B-Instruct (4.91 to 5.30).
