@@ -153,3 +153,35 @@ Across the full test split, P4 improved the mean score over P1 by 4.36 points
 for Qwen3-1.7B (95% paired bootstrap interval 4.18 to 4.54), 4.45 for Qwen3-4B
 (4.25 to 4.65), 4.24 for Qwen3-8B (4.04 to 4.44), and 5.10 for
 Llama-3.1-8B-Instruct (4.91 to 5.30).
+
+### Leave-one-subject-out analysis on MMLU-Pro
+
+For each subject, refit the calibrated answer probability (P3b) and the hidden-state
+probe (P4) with all questions from that subject removed from training and validation.
+This exclusion applies to temperature calibration, probe training, and layer and
+regularization selection. Compare the refit with the original all-subject fitting
+procedure on the same questions from that subject in the existing MMLU-Pro test split.
+The test questions never enter either fit.
+
+Use the saved model folders from Drive. Each needs its MMLU-Pro `neutral/` folder
+with `meta.json`, `part-*.parquet`, and matching `hidden-*.npy` chunks. The analysis
+fits on CPU and uses only these files, so there is no new model inference.
+
+```bash
+# Run just the Qwen3-4B law fold
+python -m src.loso --run-dir outputs/Qwen__Qwen3-4B --subject law \
+  --out outputs/loso_law.csv
+
+# Run the full set of 56 folds (14 subjects per model)
+python -m src.loso --run-dir \
+  outputs/Qwen__Qwen3-1.7B outputs/Qwen__Qwen3-4B outputs/Qwen__Qwen3-8B \
+  outputs/meta-llama__Llama-3.1-8B-Instruct --out outputs/loso_results.csv
+```
+
+The CSV records one row per model, subject, policy, and confidence target, with test
+and fit sizes, fitted parameters, AUROC, penalized score, abstention rate, and
+accuracy on answered questions. Deltas are the held-out fit minus the all-subject fit.
+Score differences have paired 95% bootstrap intervals over questions within each
+subject, conditional on the fitted policies. AUROC is independent of the confidence
+target and repeats across a fold's thresholds. Accuracy is blank when the policy
+abstains on every question. Use `--bootstrap 0` to skip the intervals.
